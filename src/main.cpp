@@ -5,41 +5,48 @@
 #include <DHTesp.h>
 
 // ============ GPIO ============
-#define DHT_PIN 15   // DHT22 data
-#define LED_PIN  2   // LED
+#define DHT_PIN 15 // DHT22 data
+#define LED_PIN 2  // LED
 
 // ============ WIFI ============
-const char *ssid     = "Wokwi-GUEST";
+const char *ssid = "Wokwi-GUEST";
 const char *password = "";
 
 // ============ MQTT ============
 const char *mqtt_server = "b1c8f2cc5cd4416fb74b671a407dc0ff.s1.eu.hivemq.cloud";
-const int   mqtt_port   = 8883;
-const char *mqtt_user   = "hivemq.webclient.1774528740272";
-const char *mqtt_pass   = "&SG7@O0px!A3Iju6w%aD";
-const char *mqtt_topic  = "iot/env/data";     // gui temp + hum
-const char *mqtt_led    = "iot/led/power/set"; // nhan lenh LED
+const int mqtt_port = 8883;
+const char *mqtt_user = "hivemq.webclient.1774528740272";
+const char *mqtt_pass = "&SG7@O0px!A3Iju6w%aD";
+const char *mqtt_topic = "iot/env/data";    // gui temp + hum + alert
+const char *mqtt_led = "iot/led/power/set"; // nhan lenh LED
 
 // ============ OBJECTS ============
 WiFiClientSecure espClient;
-PubSubClient     mqtt(espClient);
-DHTesp           dht;
+PubSubClient mqtt(espClient);
+DHTesp dht;
 
 // ============ STATE ============
-bool  ledState    = false;
+bool ledState = false;
 float temperature = 0;
-float humidity    = 0;
+float humidity = 0;
+
+// cac nguong canh bao
+const float THRESHOLD_TEMP = 25.0;
+const float THRESHOLD_HUMI = 60.0;
 
 // ============ TIMERS ============
-unsigned long lastDHT  = 0;
+unsigned long lastDHT = 0;
 unsigned long lastMQTT = 0;
 
 // ============ MQTT: nhan lenh LED ============
-void mqttCallback(char *topic, byte *payload, unsigned int len) {
-  if (String(topic) != mqtt_led) return;
+void mqttCallback(char *topic, byte *payload, unsigned int len)
+{
+  if (String(topic) != mqtt_led)
+    return;
 
   String msg;
-  for (unsigned int i = 0; i < len; i++) msg += (char)payload[i];
+  for (unsigned int i = 0; i < len; i++)
+    msg += (char)payload[i];
 
   bool on = (msg == "true" || msg == "1" || msg == "on");
   digitalWrite(LED_PIN, on ? HIGH : LOW);
@@ -48,15 +55,19 @@ void mqttCallback(char *topic, byte *payload, unsigned int len) {
 }
 
 // ============ KET NOI WIFI ============
-void connectWiFi() {
+void connectWiFi()
+{
   WiFi.begin(ssid, password);
-  while (WiFi.status() != WL_CONNECTED) delay(500);
+  while (WiFi.status() != WL_CONNECTED)
+    delay(500);
 }
 
 // ============ KET NOI MQTT ============
-void connectMQTT() {
+void connectMQTT()
+{
   String clientId = "esp32-" + String(random(1000, 9999));
-  if (mqtt.connect(clientId.c_str(), mqtt_user, mqtt_pass)) {
+  if (mqtt.connect(clientId.c_str(), mqtt_user, mqtt_pass))
+  {
     mqtt.subscribe(mqtt_led);
   }
 }
@@ -67,15 +78,25 @@ void connectMQTT() {
 // Node-RED function:
 //   let temp = msg.payload.temperature;
 //   let humi = msg.payload.humidity;
-void publishData() {
-  char buf[64];
+void publishData(bool tempAlert, bool humiAlert)
+{
+  char buf[128];
   snprintf(buf, sizeof(buf),
-    "{\"temperature\":%.1f,\"humidity\":%.1f}", temperature, humidity);
+           "{\"temperature\":%.1f,\"humidity\":%.1f,"
+           "\"tempAlert\":%s,\"humiAlert\":%s,"
+           "\"message\":\"%s%s%s\"}",
+           temperature, humidity,
+           tempAlert ? "true" : "false",
+           humiAlert ? "true" : "false",
+           tempAlert ? "Nhiet do cao!" : "",
+           (tempAlert && humiAlert) ? " " : "",
+           humiAlert ? "Do am cao!" : "");
   mqtt.publish(mqtt_topic, buf);
 }
 
 // ============ SETUP ============
-void setup() {
+void setup()
+{
   Serial.begin(115200);
   delay(500);
 
@@ -92,11 +113,15 @@ void setup() {
 }
 
 // ============ LOOP ============
-void loop() {
-  if (WiFi.status() != WL_CONNECTED) connectWiFi();
+void loop()
+{
+  if (WiFi.status() != WL_CONNECTED)
+    connectWiFi();
 
-  if (!mqtt.connected()) {
-    if (millis() - lastMQTT > 5000) {
+  if (!mqtt.connected())
+  {
+    if (millis() - lastMQTT > 5000)
+    {
       lastMQTT = millis();
       connectMQTT();
     }
@@ -104,17 +129,26 @@ void loop() {
   mqtt.loop();
 
   // Doc DHT22 moi 2s
-  if (millis() - lastDHT >= 2000) {
+  if (millis() - lastDHT >= 2000)
+  {
     lastDHT = millis();
     TempAndHumidity data = dht.getTempAndHumidity();
 
-    if (dht.getStatus() == DHTesp::ERROR_NONE) {
+    if (dht.getStatus() == DHTesp::ERROR_NONE)
+    {
       temperature = data.temperature;
-      humidity    = data.humidity;
+      humidity = data.humidity;
 
-      Serial.printf("Temp:%.1fC  Hum:%.1f%%\n", temperature, humidity);
+      bool tempAlert = (temperature > THRESHOLD_TEMP);
+      bool humiAlert = (humidity > THRESHOLD_HUMI);
 
-      if (mqtt.connected()) publishData();
+      Serial.printf("Temp:%.1fC  Hum:%.1f%%  [tempAlert:%d][humiAlert:%d]\n",
+                     temperature, humidity, tempAlert, humiAlert);
+      if (tempAlert) Serial.printf("       [ALERT] Nhiet do vuot nguong: %.1fC > %.1fC\n", temperature, THRESHOLD_TEMP);
+      if (humiAlert) Serial.printf("       [ALERT] Do am vuot nguong: %.1f%% > %.1f%%\n", humidity, THRESHOLD_HUMI);
+
+      if (mqtt.connected())
+        publishData(tempAlert, humiAlert);
     }
   }
 }
