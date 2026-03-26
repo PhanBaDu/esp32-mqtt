@@ -31,8 +31,8 @@ float temperature = 0;
 float humidity = 0;
 
 // cac nguong canh bao
-const float THRESHOLD_TEMP = 25.0;
-const float THRESHOLD_HUMI = 60.0;
+const float THRESHOLD_TEMP = 35.0;
+const float THRESHOLD_HUMI = 65.0;
 
 // ============ TIMERS ============
 unsigned long lastDHT = 0;
@@ -80,14 +80,16 @@ void connectMQTT()
 //   let humi = msg.payload.humidity;
 void publishData(bool tempAlert, bool humiAlert)
 {
-  char buf[128];
+  char buf[160];
   snprintf(buf, sizeof(buf),
            "{\"temperature\":%.1f,\"humidity\":%.1f,"
            "\"tempAlert\":%s,\"humiAlert\":%s,"
+           "\"ledState\":%s,"
            "\"message\":\"%s%s%s\"}",
            temperature, humidity,
            tempAlert ? "true" : "false",
            humiAlert ? "true" : "false",
+           ledState ? "true" : "false",
            tempAlert ? "Nhiet do cao!" : "",
            (tempAlert && humiAlert) ? " " : "",
            humiAlert ? "Do am cao!" : "");
@@ -142,10 +144,12 @@ void loop()
       bool tempAlert = (temperature > THRESHOLD_TEMP);
       bool humiAlert = (humidity > THRESHOLD_HUMI);
 
-      Serial.printf("Temp:%.1fC  Hum:%.1f%%  [tempAlert:%d][humiAlert:%d]\n",
-                     temperature, humidity, tempAlert, humiAlert);
-      if (tempAlert) Serial.printf("       [ALERT] Nhiet do vuot nguong: %.1fC > %.1fC\n", temperature, THRESHOLD_TEMP);
-      if (humiAlert) Serial.printf("       [ALERT] Do am vuot nguong: %.1f%% > %.1f%%\n", humidity, THRESHOLD_HUMI);
+      Serial.printf("Temp:%.1fC  Hum:%.1f%%  [tempAlert:%d][humiAlert:%d][ledState:%d]\n",
+                    temperature, humidity, tempAlert, humiAlert, ledState);
+      if (tempAlert)
+        Serial.printf("       [ALERT] Nhiet do vuot nguong: %.1fC > %.1fC\n", temperature, THRESHOLD_TEMP);
+      if (humiAlert)
+        Serial.printf("       [ALERT] Do am vuot nguong: %.1f%% > %.1f%%\n", humidity, THRESHOLD_HUMI);
 
       if (mqtt.connected())
         publishData(tempAlert, humiAlert);
