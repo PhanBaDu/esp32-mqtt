@@ -3,6 +3,7 @@
 #include <WiFiClientSecure.h>
 #include <PubSubClient.h>
 #include <DHTesp.h>
+#include <ArduinoJson.h>
 
 // ============ GPIO ============
 #define DHT_PIN 15 // DHT22 data
@@ -18,7 +19,8 @@ const int mqtt_port = 8883;
 const char *mqtt_user = "hivemq.webclient.1774528740272";
 const char *mqtt_pass = "&SG7@O0px!A3Iju6w%aD";
 const char *mqtt_topic = "iot/env/data";    // gui temp + hum + alert
-const char *mqtt_led = "iot/led/power/set"; // nhan lenh LED
+const char *mqtt_led = "iot/led/power/set";    // nhan lenh LED
+const char *mqtt_led_status = "iot/led/status"; // gui trang thai LED ve Node-RED
 
 // ============ OBJECTS ============
 WiFiClientSecure espClient;
@@ -27,6 +29,8 @@ DHTesp dht;
 
 // ============ STATE ============
 bool ledState = false;
+int brightness = 0;
+int lastBrightnessSent = -1; // gui status LED chi khi thay doi
 float temperature = 0;
 float humidity = 0;
 
@@ -48,10 +52,75 @@ void mqttCallback(char *topic, byte *payload, unsigned int len)
   for (unsigned int i = 0; i < len; i++)
     msg += (char)payload[i];
 
-  bool on = (msg == "true" || msg == "1" || msg == "on");
-  digitalWrite(LED_PIN, on ? HIGH : LOW);
+  // JSON: {"brightness":70} hoac {"ledState":true} hoac {"ledState":true,"brightness":51}
+  // Chi dung ledState khi khong co brightness; co brightness -> bo qua ledState
+  if (msg.startsWith("{")) {
+    DynamicJsonDocument doc(128);
+    DeserializationError err = deserializeJson(doc, msg);
+    if (!err) {
+      const bool hasBri = doc.containsKey("brightness");
+
+      if (hasBri) {
+        // Co brightness -> uu tien hoan toan, bo qua ledState
+        brightness = doc["brightness"].as<int>();
+        if (brightness < 0)
+          brightness = 0;
+        if (brightness > 100)
+          brightness = 100;
+        const int pwm = map(brightness, 0, 100, 0, 255);
+        ledcWrite(0, pwm);
+        ledState = (brightness > 0);
+        Serial.printf("[LED] brightness: %d%% -> PWM: %d\n", brightness, pwm);
+      } else if (doc.containsKey("ledState")) {
+        // Khong co brightness -> chi dung ledState
+        if (doc["ledState"].as<bool>()) {
+          brightness = 100;
+          ledcWrite(0, 255);
+          ledState = true;
+          Serial.println("[LED] ON (ledState=true, full)");
+        } else {
+          brightness = 0;
+          ledcWrite(0, 0);
+          ledState = false;
+          Serial.println("[LED] OFF (ledState=false)");
+        }
+      }
+    }
+    return;
+  }
+
+  // Chuoi chi co chu so 0-100: do sang (slider gui "51")
+  {
+    bool onlyDigits = msg.length() > 0;
+    for (unsigned int i = 0; i < msg.length(); i++) {
+      if (!isdigit((unsigned char)msg[i])) {
+        onlyDigits = false;
+        break;
+      }
+    }
+    if (onlyDigits) {
+      brightness = msg.toInt();
+      if (brightness < 0)
+        brightness = 0;
+      if (brightness > 100)
+        brightness = 100;
+      const int pwm = map(brightness, 0, 100, 0, 255);
+      ledcWrite(0, pwm);
+      ledState = (brightness > 0);
+      Serial.printf("[LED] brightness (raw): %d%% -> PWM: %d\n", brightness, pwm);
+      return;
+    }
+  }
+
+  // Plain text: "true"/"false"/"on"/"off" (khong dung "1"/"0" de tranh nham voi %)
+  bool on = (msg == "true" || msg == "on");
+  if (!on && msg != "false" && msg != "off")
+    return;
+
+  brightness = on ? 100 : 0;
+  ledcWrite(0, on ? 255 : 0);
   ledState = on;
-  Serial.println(on ? "LED ON" : "LED OFF");
+  Serial.println(on ? "[LED] ON" : "[LED] OFF");
 }
 
 // ============ KET NOI WIFI ============
@@ -74,22 +143,24 @@ void connectMQTT()
 
 // ============ GUI DU LIEU SANG NODE-RED ============
 // Topic: iot/env/data
-// Payload: {"temperature":28.0,"humidity":65.0}
+// Payload: {"temperature":28.0,"humidity":65.0,"tempAlert":false,"humiAlert":true,"message":"Do am cao!"}
 // Node-RED function:
-//   let temp = msg.payload.temperature;
-//   let humi = msg.payload.humidity;
+//   let temp  = msg.payload.temperature;
+//   let humi  = msg.payload.humidity;
+//   let tAlert = msg.payload.tempAlert;
+//   let hAlert = msg.payload.humiAlert;
+// NOTE: brightness/ledState KHONG gui trong topic nay vi no chi la trang thai noi bo,
+//       gui trong topic rieng de tranh slider bi reset moi 5s.
 void publishData(bool tempAlert, bool humiAlert)
 {
-  char buf[160];
+  char buf[128];
   snprintf(buf, sizeof(buf),
            "{\"temperature\":%.1f,\"humidity\":%.1f,"
            "\"tempAlert\":%s,\"humiAlert\":%s,"
-           "\"ledState\":%s,"
            "\"message\":\"%s%s%s\"}",
            temperature, humidity,
            tempAlert ? "true" : "false",
            humiAlert ? "true" : "false",
-           ledState ? "true" : "false",
            tempAlert ? "Nhiet do cao!" : "",
            (tempAlert && humiAlert) ? " " : "",
            humiAlert ? "Do am cao!" : "");
@@ -103,7 +174,9 @@ void setup()
   delay(500);
 
   pinMode(LED_PIN, OUTPUT);
-  digitalWrite(LED_PIN, LOW);
+  ledcSetup(0, 5000, 8);
+  ledcAttachPin(LED_PIN, 0);
+  ledcWrite(0, 0);
   dht.setup(DHT_PIN, DHTesp::DHT22);
 
   connectWiFi();
@@ -144,8 +217,8 @@ void loop()
       bool tempAlert = (temperature > THRESHOLD_TEMP);
       bool humiAlert = (humidity > THRESHOLD_HUMI);
 
-      Serial.printf("Temp:%.1fC  Hum:%.1f%%  [tempAlert:%d][humiAlert:%d][ledState:%d]\n",
-                    temperature, humidity, tempAlert, humiAlert, ledState);
+      Serial.printf("Temp:%.1fC  Hum:%.1f%%  [tempAlert:%d][humiAlert:%d][ledState:%d][brightness:%d]\n",
+                    temperature, humidity, tempAlert, humiAlert, ledState, brightness);
       if (tempAlert)
         Serial.printf("       [ALERT] Nhiet do vuot nguong: %.1fC > %.1fC\n", temperature, THRESHOLD_TEMP);
       if (humiAlert)
